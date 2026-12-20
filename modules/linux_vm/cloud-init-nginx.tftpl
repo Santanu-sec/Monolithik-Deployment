@@ -1,0 +1,57 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - nginx
+  - rsync
+
+write_files:
+  - path: /etc/nginx/sites-available/frontend
+    permissions: "0644"
+    content: |
+      server {
+          listen 80 default_server;
+          listen [::]:80 default_server;
+          server_name _;
+
+          root ${web_root};
+          index index.html;
+
+          location /health {
+              access_log off;
+              add_header Content-Type text/plain;
+              return 200 "ok\n";
+          }
+
+          location / {
+              try_files $$uri $$uri/ /index.html;
+          }
+      }
+
+  - path: ${web_root}/index.html
+    permissions: "0644"
+    content: |
+      <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Frontend - ${environment}</title>
+      </head>
+      <body>
+        <h1>Nginx is running on ${vm_name}</h1>
+        <p>Environment: <strong>${environment}</strong></p>
+        <p>Ready for frontend CI/CD deployment to <code>${web_root}</code>.</p>
+      </body>
+      </html>
+
+runcmd:
+  - usermod -aG www-data ${admin_username}
+  - mkdir -p ${web_root}
+  - chown -R ${admin_username}:www-data ${web_root}
+  - chmod -R 775 ${web_root}
+  - rm -f /etc/nginx/sites-enabled/default
+  - ln -sf /etc/nginx/sites-available/frontend /etc/nginx/sites-enabled/frontend
+  - nginx -t
+  - systemctl enable nginx
+  - systemctl restart nginx

@@ -1,0 +1,105 @@
+name: Deploy Frontend to Nginx VM
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment to deploy"
+        required: true
+        type: choice
+        options:
+          - DEV
+          - QA
+          - PROD
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package Frontend Artifact
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare build output
+        # Replace this step with `npm ci && npm run build` when using React/Vite/Angular
+        run: |
+          mkdir -p dist
+          cp -r frontend/. dist/
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+          retention-days: 7
+
+  deploy:
+    name: Deploy to ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'DEV' }}
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'DEV' }}
+    concurrency:
+      group: frontend-deploy-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'DEV' }}
+      cancel-in-progress: false
+    env:
+      TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || 'DEV' }}
+      VM_HOSTS: ${{ secrets.VM_HOSTS }}
+      VM_USER: ${{ secrets.VM_USER }}
+      VM_SSH_PRIVATE_KEY: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+      VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+      WEB_ROOT: /var/www/frontend
+    steps:
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+
+      - name: Generate environment metadata
+        run: |
+          jq -n --arg env "$TARGET_ENV" '{environment: $env}' > dist/env.json
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VM_SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          if [ -n "$VM_SSH_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$VM_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            IFS=',' read -ra HOSTS <<< "$VM_HOSTS"
+            for host in "${HOSTS[@]}"; do
+              host_trimmed="$(echo "$host" | xargs)"
+              ssh-keyscan -H "$host_trimmed" >> ~/.ssh/known_hosts
+            done
+          fi
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Deploy files via rsync and reload Nginx
+        run: |
+          IFS=',' read -ra HOSTS <<< "$VM_HOSTS"
+          for host in "${HOSTS[@]}"; do
+            host_trimmed="$(echo "$host" | xargs)"
+            echo "Deploying to ${VM_USER}@${host_trimmed}:${WEB_ROOT}..."
+            rsync -az --delete \
+              -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
+              dist/ "${VM_USER}@${host_trimmed}:${WEB_ROOT}/"
+            ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
+              "${VM_USER}@${host_trimmed}" \
+              "sudo nginx -t && sudo systemctl reload nginx"
+            echo "Verifying health endpoint on http://${host_trimmed}/health..."
+            curl --fail --silent --show-error --retry 5 --retry-delay 2 "http://${host_trimmed}/health"
+          done
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

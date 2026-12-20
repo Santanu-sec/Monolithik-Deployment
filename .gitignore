@@ -1,0 +1,28 @@
+# Terraform local directories & state
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+tfplan
+*.tfplan
+
+# Secrets & local overrides
+*.tfvars.local
+secrets.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# SSH keys & certificates
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Frontend build output
+dist/
+node_modules/
